@@ -8,6 +8,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { MahjongGameState } from '../logic/MahjongGameState';
 import { Tile, Meld, PlayerSeat } from '../logic/MahjongTypes';
 import { MahjongHandEvaluator } from '../logic/MahjongHandEvaluator';
+import { MahjongAI } from '../logic/MahjongAI';
 
 describe('MahjongGameState Unit Tests', () => {
   let state: MahjongGameState;
@@ -1075,6 +1076,144 @@ describe('MahjongGameState Unit Tests', () => {
       expect(settlementBreakdown.isFinalRound).toBe(true);
       expect(gameOverSummary).not.toBeNull();
       expect(gameOverSummary.reason).toBe('真人玩家籌碼破產淘汰！');
+    });
+  });
+
+  describe('AI Claim Priority Pre-Arbitration (avoid prompting human on outranked claims)', () => {
+    const mkTile = (shortCode: string, copy: number = 0): Tile => {
+      if (shortCode.endsWith('m')) {
+        const value = parseInt(shortCode[0], 10);
+        return { id: `${shortCode}_${copy}`, suit: 'CHARACTERS', value, name: `${value}萬`, shortCode };
+      }
+      if (shortCode.endsWith('p')) {
+        const value = parseInt(shortCode[0], 10);
+        return { id: `${shortCode}_${copy}`, suit: 'DOTS', value, name: `${value}筒`, shortCode };
+      }
+      if (shortCode.endsWith('s')) {
+        const value = parseInt(shortCode[0], 10);
+        return { id: `${shortCode}_${copy}`, suit: 'BAMBOO', value, name: `${value}條`, shortCode };
+      }
+      return { id: `${shortCode}_${copy}`, suit: 'DRAGONS', value: 1, name: '紅中', shortCode };
+    };
+
+    const buildWinningReadyHand = (waitCode: string, prefix: string): Tile[] => {
+      // 16-tile hand waiting on waitCode (as pair eye with 1 copy of waitCode in hand):
+      // 111m 222m 333m 444m 555p + waitCode
+      const base = [
+        '1m', '1m', '1m',
+        '2m', '2m', '2m',
+        '3m', '3m', '3m',
+        '4m', '4m', '4m',
+        '5p', '5p', '5p',
+        waitCode,
+      ];
+      return base.map((c, idx) => ({ ...mkTile(c, idx), id: `${prefix}_${c}_${idx}` }));
+    };
+
+    it('should immediately resolve AI PONG without entering ACTION_WAIT when human can only CHOW', () => {
+      state.startNewMatch();
+      state.startDealing();
+      state.autoStepAI = false;
+
+      // Seat 3 discards 5m: Human (seat 0) can CHOW (4m+6m), AI Seat 1 wants PONG (5m+5m -> Ting)
+      const discarded5m = mkTile('5m', 99);
+      state.players[3].discards.push(discarded5m);
+      state.lastDiscard = { tile: discarded5m, fromSeat: 3 };
+
+      // Human has 4m, 6m (can CHOW 5m, cannot Pong/Hu)
+      state.players[0].hand = [
+        mkTile('4m', 1), mkTile('6m', 1),
+        mkTile('1p', 1), mkTile('9p', 1),
+        mkTile('1s', 1), mkTile('9s', 1),
+        mkTile('2p', 1), mkTile('8p', 1),
+        mkTile('2s', 1), mkTile('8s', 1),
+        mkTile('3p', 1), mkTile('7p', 1),
+        mkTile('3s', 1), mkTile('7s', 1),
+        mkTile('1m', 1), mkTile('9m', 1),
+      ];
+      state.players[0].melds = [];
+
+      // AI Seat 1 is 1-Shanten (3 melds + 55m + 77p + 23p + 9p); Ponging 5m reaches 0-Shanten Ting (waiting 1p/4p)
+      state.players[1].hand = [
+        mkTile('1s', 10), mkTile('1s', 11), mkTile('1s', 12),
+        mkTile('2s', 10), mkTile('2s', 11), mkTile('2s', 12),
+        mkTile('3s', 10), mkTile('3s', 11), mkTile('3s', 12),
+        mkTile('5m', 10), mkTile('5m', 11),
+        mkTile('7p', 10), mkTile('7p', 11),
+        mkTile('2p', 10), mkTile('3p', 10),
+        mkTile('9p', 10),
+      ];
+      state.players[1].melds = [];
+      state.players[2].hand = [];
+
+      const phases: string[] = [];
+      state.addListener({ onPhaseChange: (ph) => phases.push(ph) });
+
+      state.arbitrateDiscard(3, discarded5m);
+
+      // Must NOT pause in ACTION_WAIT; AI seat 1 immediately claims PONG
+      expect(phases).not.toContain('ACTION_WAIT');
+      expect(state.phase).toBe('PLAYER_TURN');
+      expect(state.currentTurnSeat).toBe(1);
+      expect(state.players[1].melds.some((m) => m.type === 'PONG' && m.calledTile?.shortCode === '5m')).toBe(true);
+    });
+
+    it('should immediately resolve AI closer HU (攔胡) without entering ACTION_WAIT even when human can also HU', () => {
+      state.startNewMatch();
+      state.startDealing();
+      state.autoStepAI = false;
+
+      // Seat 2 discards 9s: AI Seat 3 (dist 1) AND Human Seat 0 (dist 2) can BOTH HU -> AI Seat 3 intercepts (攔胡)
+      const discarded9s = mkTile('9s', 99);
+      state.players[2].discards.push(discarded9s);
+      state.lastDiscard = { tile: discarded9s, fromSeat: 2 };
+
+      state.players[0].hand = buildWinningReadyHand('9s', 'p0');
+      state.players[0].melds = [];
+      state.players[1].hand = [];
+      state.players[3].hand = buildWinningReadyHand('9s', 'p3');
+      state.players[3].melds = [];
+
+      const phases: string[] = [];
+      state.addListener({ onPhaseChange: (ph) => phases.push(ph) });
+
+      state.arbitrateDiscard(2, discarded9s);
+
+      expect(phases).not.toContain('ACTION_WAIT');
+      expect(state.phase).toBe('ROUND_SETTLEMENT');
+      expect(state.currentSettlement?.winnerSeat).toBe(3);
+    });
+
+    it('should enter ACTION_WAIT when human HU is closer than AI HU, and reuse cached AI claim if human passes', () => {
+      state.startNewMatch();
+      state.startDealing();
+      state.autoStepAI = false;
+
+      // Seat 3 discards 9s: Human Seat 0 (dist 1) AND AI Seat 1 (dist 2) can BOTH HU -> Human outranks AI!
+      const discarded9s = mkTile('9s', 99);
+      state.players[3].discards.push(discarded9s);
+      state.lastDiscard = { tile: discarded9s, fromSeat: 3 };
+
+      state.players[0].hand = buildWinningReadyHand('9s', 'p0');
+      state.players[0].melds = [];
+      state.players[1].hand = buildWinningReadyHand('9s', 'p1');
+      state.players[1].melds = [];
+      state.players[2].hand = [];
+
+      const decideSpy = vi.spyOn(MahjongAI, 'decideAction');
+
+      state.arbitrateDiscard(3, discarded9s);
+
+      // Must pause in ACTION_WAIT so human can win by 攔胡
+      expect(state.phase).toBe('ACTION_WAIT');
+
+      // If human passes, cached best AI claim (Seat 1 HU) resolves without recomputing AI decisions
+      decideSpy.mockClear();
+      state.humanRespondAction('PASS');
+
+      expect(decideSpy).not.toHaveBeenCalled();
+      expect(state.phase).toBe('ROUND_SETTLEMENT');
+      expect(state.currentSettlement?.winnerSeat).toBe(1);
     });
   });
 });

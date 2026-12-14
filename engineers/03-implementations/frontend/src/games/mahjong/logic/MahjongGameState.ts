@@ -67,6 +67,10 @@ export class MahjongGameState {
   public autoStepAI: boolean = true;
 
   private listeners: GameStateListener[] = [];
+  private pendingAIClaim:
+    | { seat: PlayerSeat; action: 'HU' | 'PONG' | 'KONG' | 'CHOW' | 'PASS'; option?: any }
+    | null
+    | undefined = undefined;
 
   constructor() {
     this.initPlayers();
@@ -248,6 +252,7 @@ export class MahjongGameState {
       p.passPongCodesInTurn = new Set();
     });
     this.lastDiscard = null;
+    this.pendingAIClaim = undefined;
     this.isFirstTurnCycle = true;
     this.currentTurnSeat = this.dealerSeat;
     // Reset deck so tile wall sprites reflect a full 72-stack wall
@@ -271,6 +276,7 @@ export class MahjongGameState {
       p.isPassLockout = false;
       p.passPongCodesInTurn = new Set();
     });
+    this.pendingAIClaim = undefined;
 
     // Dealer rolls 3 dice for wall breaking (隨機生成並優先寫入 state)
     const d1 = Math.floor(Math.random() * 6) + 1;
@@ -648,26 +654,41 @@ export class MahjongGameState {
   }
 
   /**
-   * Arbitrates available actions (Hu > Pong/Kong > Chow) after a discard.
+   * Numeric priority for discard claims:
+   * HU (29 > 28 > 27 by CCW distance from discarder for 攔胡) > PONG/KONG (20) > CHOW (10) > PASS (0).
    */
-  public arbitrateDiscard(fromSeat: PlayerSeat, tile: Tile): void {
-    this.phase = 'ACTION_WAIT';
+  private getClaimPriority(
+    action: 'HU' | 'PONG' | 'KONG' | 'CHOW' | 'PASS',
+    seat: PlayerSeat,
+    fromSeat: PlayerSeat
+  ): number {
+    if (action === 'HU') return 30 - ((seat - fromSeat + 4) % 4);
+    if (action === 'PONG' || action === 'KONG') return 20;
+    if (action === 'CHOW') return 10;
+    return 0;
+  }
 
-    const claims: {
+  /**
+   * Evaluates AI seats (1..3, skipping discarder) and returns only the highest-priority non-PASS claim.
+   */
+  private getHighestPriorityAIClaim(
+    fromSeat: PlayerSeat,
+    tile: Tile
+  ): { seat: PlayerSeat; action: 'HU' | 'PONG' | 'KONG' | 'CHOW' | 'PASS'; option?: any } | null {
+    let bestClaim: {
       seat: PlayerSeat;
       action: 'HU' | 'PONG' | 'KONG' | 'CHOW' | 'PASS';
       option?: any;
-    }[] = [];
+    } | null = null;
+    let bestRank = 0;
 
-    // Collect options from other 3 players
-    for (let seat = 0; seat < 4; seat++) {
+    for (let seat = 1; seat < 4; seat++) {
       if (seat === fromSeat) continue;
       const p = this.players[seat as PlayerSeat];
 
       const canHu =
         !p.isPassLockout &&
         MahjongHandEvaluator.isWinningHand(p.hand, p.melds, tile);
-
       const canPong = MahjongHandEvaluator.canPong(p.hand, tile, p.passPongCodesInTurn);
       const canMeldedKong = MahjongHandEvaluator.canMeldedKong(p.hand, tile, fromSeat, seat);
       const chowOptions = MahjongHandEvaluator.getChowOptions(p.hand, tile, fromSeat, seat);
@@ -694,40 +715,86 @@ export class MahjongGameState {
         canPass: true,
       };
 
-      if (p.isHuman) {
-        if (canHu || canPong || canMeldedKong || canChow) {
-          if (p.isAutoPlay && canHu) {
-            // Auto Hu
-            claims.push({ seat: p.seat, action: 'HU' });
-          } else if (p.isAutoPlay) {
-            // In auto ting mode, pass on melds
-            claims.push({ seat: p.seat, action: 'PASS' });
-          } else {
-            // Wait for human input
+      const allVisible = this.getPlayerVisibleTiles(p.seat);
+      const decision = MahjongAI.decideAction(
+        actions,
+        p.hand,
+        p.melds,
+        this.roundWind,
+        this.getEffectiveWind(p.seat),
+        allVisible,
+        tile
+      );
+
+      const rank = this.getClaimPriority(decision.action, p.seat, fromSeat);
+      if (rank > bestRank) {
+        bestRank = rank;
+        bestClaim = {
+          seat: p.seat,
+          action: decision.action,
+          option: decision.chosenChowOption,
+        };
+      }
+    }
+
+    return bestClaim;
+  }
+
+  /**
+   * Arbitrates available actions (Hu > Pong/Kong > Chow) after a discard.
+   * Pre-evaluates AI decisions first so human is only prompted when human's highest possible
+   * action can outrank the highest-priority AI claim.
+   */
+  public arbitrateDiscard(fromSeat: PlayerSeat, tile: Tile): void {
+    this.phase = 'ACTION_WAIT';
+    this.pendingAIClaim = undefined;
+
+    // 1. Evaluate AI seats (1..3) first and keep only the highest-priority AI claim
+    const bestAIClaim = this.getHighestPriorityAIClaim(fromSeat, tile);
+    const bestAIRank = bestAIClaim
+      ? this.getClaimPriority(bestAIClaim.action, bestAIClaim.seat, fromSeat)
+      : 0;
+
+    const claims: {
+      seat: PlayerSeat;
+      action: 'HU' | 'PONG' | 'KONG' | 'CHOW' | 'PASS';
+      option?: any;
+    }[] = [];
+    if (bestAIClaim) {
+      claims.push(bestAIClaim);
+    }
+
+    // 2. Evaluate Human (seat 0) if human is not the discarder
+    if (fromSeat !== 0) {
+      const p = this.players[0];
+      const canHu =
+        !p.isPassLockout &&
+        MahjongHandEvaluator.isWinningHand(p.hand, p.melds, tile);
+      const canPong = MahjongHandEvaluator.canPong(p.hand, tile, p.passPongCodesInTurn);
+      const canMeldedKong = MahjongHandEvaluator.canMeldedKong(p.hand, tile, fromSeat, 0);
+      const chowOptions = MahjongHandEvaluator.getChowOptions(p.hand, tile, fromSeat, 0);
+      const canChow = chowOptions.length > 0;
+
+      if (canHu || canPong || canMeldedKong || canChow) {
+        if (p.isAutoPlay && canHu) {
+          claims.push({ seat: 0, action: 'HU' });
+        } else if (p.isAutoPlay) {
+          claims.push({ seat: 0, action: 'PASS' });
+        } else {
+          const humanMaxAction = canHu ? 'HU' : canPong || canMeldedKong ? 'PONG' : 'CHOW';
+          const humanMaxRank = this.getClaimPriority(humanMaxAction, 0, fromSeat);
+
+          // Only wait for human input when human can beat the best AI claim
+          if (humanMaxRank > bestAIRank) {
+            this.pendingAIClaim = bestAIClaim;
             this.phase = 'ACTION_WAIT';
             this.notifyPhase();
             return;
           }
-        } else {
-          claims.push({ seat: p.seat, action: 'PASS' });
+          claims.push({ seat: 0, action: 'PASS' });
         }
       } else {
-        // AI decision
-        const allVisible = this.getPlayerVisibleTiles(p.seat);
-        const decision = MahjongAI.decideAction(
-          actions,
-          p.hand,
-          p.melds,
-          this.roundWind,
-          this.getEffectiveWind(p.seat),
-          allVisible,
-          tile
-        );
-        claims.push({
-          seat: p.seat,
-          action: decision.action,
-          option: decision.chosenChowOption,
-        });
+        claims.push({ seat: 0, action: 'PASS' });
       }
     }
 
@@ -742,6 +809,7 @@ export class MahjongGameState {
     tile: Tile,
     claims: { seat: PlayerSeat; action: 'HU' | 'PONG' | 'KONG' | 'CHOW' | 'PASS'; option?: any }[]
   ): void {
+    this.pendingAIClaim = undefined;
     // 1. Check Hu (Intercept Rule 攔胡: closest in CCW order from fromSeat wins)
     const huClaims = claims.filter((c) => c.action === 'HU');
     if (huClaims.length > 0) {
@@ -912,63 +980,14 @@ export class MahjongGameState {
       option?: any;
     }[] = [{ seat: 0, action, option }];
 
-    // Collect other AI responses
-    for (let seat = 1; seat < 4; seat++) {
-      const p = this.players[seat as PlayerSeat];
-      const canHu =
-        !p.isPassLockout &&
-        MahjongHandEvaluator.isWinningHand(p.hand, p.melds, this.lastDiscard.tile);
-
-      const canPong = MahjongHandEvaluator.canPong(p.hand, this.lastDiscard.tile, p.passPongCodesInTurn);
-      const canMeldedKong = MahjongHandEvaluator.canMeldedKong(
-        p.hand,
-        this.lastDiscard.tile,
-        this.lastDiscard.fromSeat,
-        seat
-      );
-      const chowOptions = MahjongHandEvaluator.getChowOptions(
-        p.hand,
-        this.lastDiscard.tile,
-        this.lastDiscard.fromSeat,
-        seat
-      );
-
-      const actions: AvailableActions = {
-        canHu,
-        canPong,
-        canKong: canMeldedKong,
-        kongOptions: canMeldedKong
-          ? [
-              {
-                type: 'MELDED_KONG',
-                tileCode: this.lastDiscard.tile.shortCode,
-                handTileIds: p.hand
-                  .filter((t) => t.shortCode === this.lastDiscard!.tile.shortCode)
-                  .map((t) => t.id),
-              },
-            ]
-          : [],
-        canChow: chowOptions.length > 0,
-        chowOptions,
-        canTing: false,
-        canPass: true,
-      };
-
-      const allVisible = this.getPlayerVisibleTiles(p.seat);
-      const decision = MahjongAI.decideAction(
-        actions,
-        p.hand,
-        p.melds,
-        this.roundWind,
-        p.wind,
-        allVisible,
-        this.lastDiscard.tile
-      );
-      claims.push({
-        seat: p.seat,
-        action: decision.action,
-        option: decision.chosenChowOption,
-      });
+    // Reuse pre-evaluated highest-priority AI claim from arbitrateDiscard (fallback if called directly)
+    const aiClaim =
+      this.pendingAIClaim !== undefined
+        ? this.pendingAIClaim
+        : this.getHighestPriorityAIClaim(this.lastDiscard.fromSeat, this.lastDiscard.tile);
+    this.pendingAIClaim = undefined;
+    if (aiClaim) {
+      claims.push(aiClaim);
     }
 
     this.resolveClaims(this.lastDiscard.fromSeat, this.lastDiscard.tile, claims);
