@@ -585,10 +585,9 @@ export class MahjongGameState {
   public discardTile(seat: PlayerSeat, tileId: string): void {
     const player = this.players[seat];
 
-    // Flower tiles must never be discarded - if attempted, replace flower instead
-    if (player.drawnTile && player.drawnTile.isFlower && player.drawnTile.id === tileId) {
-      console.warn(`[MahjongGameState] Player ${seat} attempted to discard flower tile ${tileId} - replacing flower instead`);
-      this.replaceDrawnFlower(seat);
+    // Do not allow discarding any tile while a drawn flower tile is still pending replacement
+    if (player.drawnTile?.isFlower) {
+      console.warn(`[MahjongGameState] Player ${seat} cannot discard while drawn flower tile ${player.drawnTile.id} is pending replacement`);
       return;
     }
 

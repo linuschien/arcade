@@ -932,6 +932,43 @@ describe('MahjongGameState Unit Tests', () => {
       // Flower should have been moved to player's flower rack
       expect(p1.flowers.some((f) => f.id === 'f_autumn_0')).toBe(true);
     });
+
+    it('should reject discarding any tile while a drawn flower tile is pending replacement', () => {
+      const state = new MahjongGameState();
+      state.autoStepAI = false;
+      state.startDealing();
+
+      const p0 = state.players[0];
+      const drawnFlower: Tile = {
+        id: 'spring_0',
+        suit: 'FLOWERS',
+        value: 1,
+        name: '春',
+        shortCode: 'spring',
+        isFlower: true,
+      };
+      p0.drawnTile = drawnFlower;
+      state.currentTurnSeat = 0;
+      state.phase = 'PLAYER_TURN';
+
+      const originalHandIds = p0.hand.map((t) => t.id);
+      const originalDiscardCount = p0.discards.length;
+      const originalFlowerCount = p0.flowers.length;
+
+      // 1. Clicking another hand tile before flower replacement finishes must be rejected
+      state.discardTile(0, p0.hand[0].id);
+      expect(p0.discards.length).toBe(originalDiscardCount);
+      expect(p0.hand.map((t) => t.id)).toEqual(originalHandIds);
+      expect(p0.hand.some((t) => t.isFlower)).toBe(false);
+      expect(p0.drawnTile).toBe(drawnFlower);
+      expect(p0.flowers.length).toBe(originalFlowerCount);
+
+      // 2. Clicking the drawn flower tile itself must also wait for the flower replacement flow
+      state.discardTile(0, drawnFlower.id);
+      expect(p0.discards.length).toBe(originalDiscardCount);
+      expect(p0.drawnTile).toBe(drawnFlower);
+      expect(p0.flowers.length).toBe(originalFlowerCount);
+    });
   });
 
   describe('Match Over and Settlement Breakdown Flag', () => {
