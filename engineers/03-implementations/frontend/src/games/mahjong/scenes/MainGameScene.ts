@@ -1613,6 +1613,9 @@ export class MainGameScene extends BaseArcadeScene {
     // Independent Auto-Play Button (Centered at Y=624, dynamically aligned with Seat 0 drawn slot X)
     if (this.autoPlayBtnContainer) {
       this.autoPlayBtnContainer.removeAll(true);
+      this.autoPlayBtnContainer.off('pointerover');
+      this.autoPlayBtnContainer.off('pointerout');
+      this.autoPlayBtnContainer.off('pointerdown');
       if (tingInfo.winningTiles.length > 0 || p1.isAutoPlay) {
         const drawnSlotWorldX = this.seatContainers[0]?.drawnSlotWorldX ?? 934;
         this.autoPlayBtnContainer.setPosition(drawnSlotWorldX, 624);
@@ -1654,9 +1657,22 @@ export class MainGameScene extends BaseArcadeScene {
             btnBg.strokeRoundedRect(-btnW / 2, -btnH / 2, btnW, btnH, 5);
           });
           this.autoPlayBtnContainer.on('pointerdown', () => {
-            this.gameState.players[0].isAutoPlay = true;
+            const p0 = this.gameState.players[0];
+            p0.isAutoPlay = true;
+            this.actionBarContainer.setVisible(false);
+            this.subMenuContainer.setVisible(false);
             this.updateSmartTing();
-            if (this.gameState.currentTurnSeat === 0 && this.gameState.phase === 'PLAYER_TURN') {
+
+            if (this.gameState.phase === 'ACTION_WAIT' && this.gameState.lastDiscard) {
+              const canHu =
+                !p0.isPassLockout &&
+                MahjongHandEvaluator.isWinningHand(p0.hand, p0.melds, this.gameState.lastDiscard.tile);
+              this.gameState.humanRespondAction(canHu ? 'HU' : 'PASS');
+            } else if (
+              this.gameState.currentTurnSeat === 0 &&
+              this.gameState.phase === 'PLAYER_TURN' &&
+              !p0.drawnTile?.isFlower
+            ) {
               this.gameState.stepAITurn(0);
             }
           });

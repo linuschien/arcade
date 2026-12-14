@@ -818,4 +818,147 @@ describe('Mahjong MainGameScene Unit Tests', () => {
       });
     });
   });
+
+  describe('Auto-Play Button Listener Cleanup & ACTION_WAIT Handling', () => {
+    const buildTingHand = () => [
+      { id: '1m_1', suit: 'CHARACTERS' as const, value: 1, name: '一萬', shortCode: '1m' },
+      { id: '1m_2', suit: 'CHARACTERS' as const, value: 1, name: '一萬', shortCode: '1m' },
+      { id: '1m_3', suit: 'CHARACTERS' as const, value: 1, name: '一萬', shortCode: '1m' },
+      { id: '2m_1', suit: 'CHARACTERS' as const, value: 2, name: '二萬', shortCode: '2m' },
+      { id: '2m_2', suit: 'CHARACTERS' as const, value: 2, name: '二萬', shortCode: '2m' },
+      { id: '2m_3', suit: 'CHARACTERS' as const, value: 2, name: '二萬', shortCode: '2m' },
+      { id: '4m_1', suit: 'CHARACTERS' as const, value: 4, name: '四萬', shortCode: '4m' },
+      { id: '5m_1', suit: 'CHARACTERS' as const, value: 5, name: '五萬', shortCode: '5m' },
+      { id: '1s_1', suit: 'BAMBOO' as const, value: 1, name: '一條', shortCode: '1s' },
+      { id: '1s_2', suit: 'BAMBOO' as const, value: 1, name: '一條', shortCode: '1s' },
+      { id: '1s_3', suit: 'BAMBOO' as const, value: 1, name: '一條', shortCode: '1s' },
+      { id: '2s_1', suit: 'BAMBOO' as const, value: 2, name: '二條', shortCode: '2s' },
+      { id: '2s_2', suit: 'BAMBOO' as const, value: 2, name: '二條', shortCode: '2s' },
+      { id: '2s_3', suit: 'BAMBOO' as const, value: 2, name: '二條', shortCode: '2s' },
+      { id: '3s_1', suit: 'BAMBOO' as const, value: 3, name: '三條', shortCode: '3s' },
+      { id: '3s_2', suit: 'BAMBOO' as const, value: 3, name: '三條', shortCode: '3s' },
+    ];
+
+    it('should clear previous pointer listeners on autoPlayBtnContainer before re-binding in updateSmartTing', () => {
+      scene.create();
+      const gameState = (scene as any).gameState;
+      const p0 = gameState.players[0];
+      p0.hand = buildTingHand();
+      p0.drawnTile = null;
+
+      const btn = (scene as any).autoPlayBtnContainer;
+      // Wire real listener tracking onto the mock container to verify no duplicate listeners accumulate
+      const listeners = new Map<string, Array<(...args: any[]) => void>>();
+      btn.on = vi.fn((event: string, fn: (...args: any[]) => void) => {
+        const list = listeners.get(event) || [];
+        list.push(fn);
+        listeners.set(event, list);
+        return btn;
+      });
+      btn.off = vi.fn((event: string) => {
+        listeners.delete(event);
+        return btn;
+      });
+
+      // Simulate updateSmartTing called across many turns while player is in Ting
+      for (let i = 0; i < 10; i++) {
+        (scene as any).updateSmartTing();
+      }
+
+      expect(listeners.get('pointerdown')?.length).toBe(1);
+      expect(listeners.get('pointerover')?.length).toBe(1);
+      expect(listeners.get('pointerout')?.length).toBe(1);
+
+      // Clicking auto-play once toggles cleanly without exponential listener growth
+      const updateSpy = vi.spyOn(scene as any, 'updateSmartTing');
+      listeners.get('pointerdown')!.slice().forEach((fn) => fn());
+
+      expect(p0.isAutoPlay).toBe(true);
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+      expect(listeners.get('pointerdown')?.length).toBe(1);
+
+      // Clicking again disables auto-play cleanly in a single call
+      updateSpy.mockClear();
+      listeners.get('pointerdown')!.slice().forEach((fn) => fn());
+
+      expect(p0.isAutoPlay).toBe(false);
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+      expect(listeners.get('pointerdown')?.length).toBe(1);
+    });
+
+    it('should automatically respond PASS/HU when enabling auto-play during ACTION_WAIT', () => {
+      scene.create();
+      const gameState = (scene as any).gameState;
+      const p0 = gameState.players[0];
+      p0.hand = buildTingHand(); // waits on 3m, 6m
+      p0.drawnTile = null;
+
+      const btn = (scene as any).autoPlayBtnContainer;
+      let pointerDownHandler: (() => void) | undefined;
+      btn.on = vi.fn((event: string, fn: () => void) => {
+        if (event === 'pointerdown') pointerDownHandler = fn;
+        return btn;
+      });
+
+      (scene as any).updateSmartTing();
+      expect(pointerDownHandler).toBeDefined();
+
+      // Case 1: Opponent discarded a non-winning tile (e.g. 1m can Kong) while in ACTION_WAIT
+      gameState.phase = 'ACTION_WAIT';
+      gameState.lastDiscard = {
+        tile: { id: '1m_4', suit: 'CHARACTERS', value: 1, name: '一萬', shortCode: '1m' },
+        fromSeat: 3,
+      };
+      const respondSpy = vi.spyOn(gameState, 'humanRespondAction').mockImplementation(() => {});
+
+      pointerDownHandler!();
+      expect(p0.isAutoPlay).toBe(true);
+      expect(respondSpy).toHaveBeenCalledWith('PASS');
+
+      // Case 2: Opponent discarded a winning tile (3m) while in ACTION_WAIT
+      p0.isAutoPlay = false;
+      (scene as any).updateSmartTing();
+      respondSpy.mockClear();
+      gameState.phase = 'ACTION_WAIT';
+      gameState.lastDiscard = {
+        tile: { id: '3m_1', suit: 'CHARACTERS', value: 3, name: '三萬', shortCode: '3m' },
+        fromSeat: 3,
+      };
+
+      pointerDownHandler!();
+      expect(p0.isAutoPlay).toBe(true);
+      expect(respondSpy).toHaveBeenCalledWith('HU');
+    });
+
+    it('should not prematurely call stepAITurn when enabling auto-play while drawnTile is a pending flower', () => {
+      scene.create();
+      const gameState = (scene as any).gameState;
+      const p0 = gameState.players[0];
+      p0.hand = buildTingHand();
+      p0.drawnTile = {
+        id: 'spring_0',
+        suit: 'FLOWERS',
+        value: 1,
+        name: '春',
+        shortCode: 'spring',
+        isFlower: true,
+      };
+      gameState.phase = 'PLAYER_TURN';
+      gameState.currentTurnSeat = 0;
+
+      const btn = (scene as any).autoPlayBtnContainer;
+      let pointerDownHandler: (() => void) | undefined;
+      btn.on = vi.fn((event: string, fn: () => void) => {
+        if (event === 'pointerdown') pointerDownHandler = fn;
+        return btn;
+      });
+
+      (scene as any).updateSmartTing();
+      const stepSpy = vi.spyOn(gameState, 'stepAITurn');
+
+      pointerDownHandler!();
+      expect(p0.isAutoPlay).toBe(true);
+      expect(stepSpy).not.toHaveBeenCalled();
+    });
+  });
 });
