@@ -723,7 +723,8 @@ export class MahjongGameState {
         this.roundWind,
         this.getEffectiveWind(p.seat),
         allVisible,
-        tile
+        tile,
+        this.deck.getRegularRemainingCount()
       );
 
       const rank = this.getClaimPriority(decision.action, p.seat, fromSeat);
@@ -1104,7 +1105,13 @@ export class MahjongGameState {
     );
 
     const allVisible = this.getPlayerVisibleTiles(seat);
-    const chosenKong = MahjongAI.decideSelfKong(kongOpts, fullHandForKong, p.melds, allVisible);
+    const chosenKong = MahjongAI.decideSelfKong(
+      kongOpts,
+      fullHandForKong,
+      p.melds,
+      allVisible,
+      this.deck.getRegularRemainingCount()
+    );
     if (chosenKong) {
       this.performSelfKong(seat, chosenKong);
       // In UI mode (autoStepAI = false), performSelfKong emits onTurnStart which will schedule the replacement draw & discard turn.

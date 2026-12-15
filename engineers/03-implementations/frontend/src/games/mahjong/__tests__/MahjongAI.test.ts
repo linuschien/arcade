@@ -1477,6 +1477,97 @@ describe('MahjongAI Unit Tests', () => {
       expect(result.meldedOuts.sort()).toEqual(['1m', '2m', '3m', '4m', '5m', '6m', '7m', '8m', '9m'].sort());
     });
   });
+
+  describe('Defense Mode Meld & Self-Kong Suppression', () => {
+    it('should PASS on Chow/Pong/Melded Kong in decideAction when in defense mode (e.g. 1-Shanten with <= 4 wall tiles)', () => {
+      // 1-Shanten 16-tile hand: 111s 222s 333s + 55m + 77p + 23p + 9p
+      // Normally AI would PONG 5m (drops 1-Shanten -> 0-Shanten), but with 4 wall tiles left (M = 1 <= S = 1) -> Defend!
+      const handCodes = [
+        '1s', '1s', '1s',
+        '2s', '2s', '2s',
+        '3s', '3s', '3s',
+        '5m', '5m',
+        '7p', '7p',
+        '2p', '3p',
+        '9p',
+      ];
+      const hand = handCodes.map((c, i) => createTile(c, `${i}`));
+      const called5m = createTile('5m', 'called');
+
+      const actions: AvailableActions = {
+        canHu: false,
+        canKong: false,
+        kongOptions: [],
+        canPong: true,
+        canChow: false,
+        chowOptions: [],
+        canTing: false,
+        canPass: true,
+      };
+
+      // Early game (72 tiles left): AI Pongs 5m
+      const earlyDecision = MahjongAI.decideAction(actions, hand, [], 'EAST', 'SOUTH', [], called5m, 72);
+      expect(earlyDecision.action).toBe('PONG');
+
+      // Last round (4 tiles left -> M=1 <= S=1 -> defense mode): AI must PASS
+      const defenseDecision = MahjongAI.decideAction(actions, hand, [], 'EAST', 'SOUTH', [], called5m, 4);
+      expect(defenseDecision.action).toBe('PASS');
+
+      // Even in defense mode, if canHu is true, AI must still HU
+      const huDecision = MahjongAI.decideAction(
+        { ...actions, canHu: true },
+        hand,
+        [],
+        'EAST',
+        'SOUTH',
+        [],
+        called5m,
+        4
+      );
+      expect(huDecision.action).toBe('HU');
+    });
+
+    it('should reject Concealed/Added Kong in decideSelfKong when in defense mode, but allow when in live Ting', () => {
+      // 1-Shanten 17-tile hand with 4x 1s (Concealed Kong option)
+      const oneShantenCodes = [
+        '1s', '1s', '1s', '1s',
+        '2s', '2s', '2s',
+        '3s', '3s', '3s',
+        '5m', '5m',
+        '7p', '7p',
+        '2p', '3p',
+        '9p',
+      ];
+      const oneShantenHand = oneShantenCodes.map((c, i) => createTile(c, `${i}`));
+      const kongOpt: KongOption = {
+        type: 'CONCEALED_KONG',
+        tileCode: '1s',
+        handTileIds: oneShantenHand.slice(0, 4).map((t) => t.id),
+      };
+
+      // Early game: Kong allowed
+      expect(MahjongAI.decideSelfKong([kongOpt], oneShantenHand, [], [], 72)).not.toBeNull();
+      // Defense mode (4 tiles left, 1-Shanten): Kong rejected
+      expect(MahjongAI.decideSelfKong([kongOpt], oneShantenHand, [], [], 4)).toBeNull();
+
+      // Live Ting 17-tile hand (0-Shanten waiting 1p/4p) with 4x 1s: Kong still allowed even with 4 tiles left
+      const tingCodes = [
+        '1s', '1s', '1s', '1s',
+        '2s', '2s', '2s',
+        '3s', '3s', '3s',
+        '5m', '5m', '5m',
+        '7p', '7p',
+        '2p', '3p',
+      ];
+      const tingHand = tingCodes.map((c, i) => createTile(c, `t${i}`));
+      const tingKongOpt: KongOption = {
+        type: 'CONCEALED_KONG',
+        tileCode: '1s',
+        handTileIds: tingHand.slice(0, 4).map((t) => t.id),
+      };
+      expect(MahjongAI.decideSelfKong([tingKongOpt], tingHand, [], [], 4)).not.toBeNull();
+    });
+  });
 });
 
 

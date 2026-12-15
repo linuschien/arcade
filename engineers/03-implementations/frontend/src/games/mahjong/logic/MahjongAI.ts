@@ -1236,8 +1236,17 @@ export class MahjongAI {
     kongOptions: KongOption[],
     hand: Tile[],
     melds: Meld[],
-    allKnownVisibleTiles: Tile[] = []
+    allKnownVisibleTiles: Tile[] = [],
+    remainingWallTiles: number = 72
   ): KongOption | null {
+    if (kongOptions.length === 0) return null;
+
+    // Do not open Concealed / Added Kong when already in defense mode
+    const baseEval = this.evaluateBestDiscardCandidate(hand, melds, allKnownVisibleTiles);
+    if (this.shouldDefend(baseEval.minShanten, remainingWallTiles, baseEval.isDeadWait)) {
+      return null;
+    }
+
     let bestKong: KongOption | null = null;
     let bestScore = -999999;
     let bestShanten = 99;
@@ -1268,7 +1277,8 @@ export class MahjongAI {
     roundWind: SeatWind,
     playerWind: SeatWind,
     allKnownVisibleTiles: Tile[] = [],
-    calledTile?: Tile
+    calledTile?: Tile,
+    remainingWallTiles: number = 72
   ): AIDecision {
     // 1. Always Hu if possible
     if (actions.canHu) {
@@ -1280,6 +1290,12 @@ export class MahjongAI {
     const currentShantenRes = this.calculateShantenWithOuts(hand, melds.length, allKnownVisibleTiles);
     const currentShanten = currentShantenRes.shanten;
     const currentBaselineScore = currentShantenRes.score;
+
+    // Defense mode: reject all non-winning melds (Chow / Pong / Melded Kong)
+    const isDeadWait = currentShantenRes.score <= 0;
+    if (this.shouldDefend(currentShanten, remainingWallTiles, isDeadWait)) {
+      return { action: 'PASS' };
+    }
 
     // Auction variables: Start with PASS as baseline champion
     let maxActionScore = currentBaselineScore;
