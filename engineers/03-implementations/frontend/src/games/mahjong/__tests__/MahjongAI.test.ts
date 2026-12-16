@@ -1567,6 +1567,118 @@ describe('MahjongAI Unit Tests', () => {
       };
       expect(MahjongAI.decideSelfKong([tingKongOpt], tingHand, [], [], 4)).not.toBeNull();
     });
+
+    it('should always defend on sea-bottom final discard (remainingWallTiles === 0) even when in live Ting', () => {
+      expect(MahjongAI.shouldDefend(0, 0, false)).toBe(true);
+
+      // 17-tile live Ting hand: 111s 222s 333s 444s 77p 23p + 9m (discarding 9m keeps live Ting on 1p/4p)
+      // Upper opponent just discarded 1s -> 1s is 0-danger Genbutsu, while 9m is unseen
+      const handCodes = [
+        '1s', '1s', '1s',
+        '2s', '2s', '2s',
+        '3s', '3s', '3s',
+        '4s', '4s', '4s',
+        '7p', '7p',
+        '2p', '3p',
+        '9m',
+      ];
+      const hand = handCodes.map((c, i) => createTile(c, `sb${i}`));
+      const upperOpponent = {
+        seat: 3 as const,
+        name: '上家',
+        isHuman: false,
+        wind: 'NORTH' as const,
+        isDealer: false,
+        chips: 10000,
+        hand: [],
+        drawnTile: null,
+        melds: [],
+        flowers: [],
+        discards: [createTile('1s', 'opp_last')],
+        isTing: false,
+        tingInfo: null,
+        isAutoPlay: false,
+        isPassLockout: false,
+        passPongCodesInTurn: new Set<string>(),
+      };
+
+      // With 0 wall tiles left, AI folds Ting and discards 0-danger Genbutsu (1s) instead of unseen 9m
+      const discard = MahjongAI.chooseBestDiscard(hand, [], [...hand, ...upperOpponent.discards], [upperOpponent], 0);
+      expect(discard.shortCode).toBe('1s');
+    });
+
+    it('should fold live Ting in last 2 rounds (<= 8 wall tiles) when keeping Ting requires discarding a high-danger unseen tile (>= 55), but keep Ting for safe tiles', () => {
+      // Simulate late-game opponent rivers (40 total discards) where 1s was just discarded (0-danger Genbutsu)
+      // and 5m / 1m were never discarded
+      const makeOpponent = (seat: 1 | 2 | 3, discardCodes: string[]) => ({
+        seat,
+        name: `AI${seat}`,
+        isHuman: false,
+        wind: 'EAST' as const,
+        isDealer: false,
+        chips: 10000,
+        hand: [],
+        drawnTile: null,
+        melds: [],
+        flowers: [],
+        discards: discardCodes.map((c, i) => createTile(c, `op${seat}_${i}`)),
+        isTing: false,
+        tingInfo: null,
+        isAutoPlay: false,
+        isPassLockout: false,
+        passPongCodesInTurn: new Set<string>(),
+      });
+
+      const fillerDiscards = [
+        '9s', '8s', '9p', '8p', '9m', '7p', 'east', 'south', 'west', 'north', 'green', 'white', '7s',
+      ];
+      const opponents = [
+        makeOpponent(1, fillerDiscards),
+        makeOpponent(2, fillerDiscards),
+        makeOpponent(3, [...fillerDiscards, '1s']), // upper player just discarded 1s -> 0-danger Genbutsu
+      ];
+      const tableDiscards = opponents.flatMap((o) => o.discards);
+
+      // Case 1: Keeping Ting requires discarding unseen middle tile 5m (danger ~62 >= 55) -> Fold to 1s!
+      const dangerousHandCodes = [
+        '1s', '1s', '1s',
+        '2s', '2s', '2s',
+        '3s', '3s', '3s',
+        '4s', '4s', '4s',
+        '7p', '7p',
+        '2p', '3p',
+        '5m',
+      ];
+      const dangerousHand = dangerousHandCodes.map((c, i) => createTile(c, `dh${i}`));
+      const foldedDiscard = MahjongAI.chooseBestDiscard(
+        dangerousHand,
+        [],
+        [...dangerousHand, ...tableDiscards],
+        opponents,
+        8
+      );
+      expect(foldedDiscard.shortCode).toBe('1s');
+
+      // Case 2: Keeping Ting only requires discarding unseen terminal 1m (danger ~36 < 55) -> Keep Ting and discard 1m!
+      const safeTingHandCodes = [
+        '1s', '1s', '1s',
+        '2s', '2s', '2s',
+        '3s', '3s', '3s',
+        '4s', '4s', '4s',
+        '7p', '7p',
+        '2p', '3p',
+        '1m',
+      ];
+      const safeTingHand = safeTingHandCodes.map((c, i) => createTile(c, `sh${i}`));
+      const keptTingDiscard = MahjongAI.chooseBestDiscard(
+        safeTingHand,
+        [],
+        [...safeTingHand, ...tableDiscards],
+        opponents,
+        8
+      );
+      expect(keptTingDiscard.shortCode).toBe('1m');
+    });
   });
 });
 

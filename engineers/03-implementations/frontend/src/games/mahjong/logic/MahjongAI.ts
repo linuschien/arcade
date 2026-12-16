@@ -595,6 +595,9 @@ export class MahjongAI {
     remainingWallTiles: number,
     isDeadWait: boolean = false
   ): boolean {
+    // 0. Sea-bottom final discard (0 tiles left -> draw immediately after discard): always defend
+    if (remainingWallTiles <= 0) return true;
+
     // 1. If in dead wait (0 live winning tiles left), defense is mandatory
     if (isDeadWait) return true;
 
@@ -634,7 +637,20 @@ export class MahjongAI {
     );
 
     if (this.shouldDefend(evalRes.minShanten, remainingWallTiles, evalRes.isDeadWait)) {
-      return this.chooseSafestDiscard(candidateList, opponents, allKnownVisibleTiles);
+      return this.chooseSafestDiscard(candidateList, opponents, allKnownVisibleTiles).tile;
+    }
+
+    // Endgame live-Ting bailout (last 2 rounds, <= 8 wall tiles):
+    // If keeping Ting requires discarding a high-danger unseen tile (>= 55), fold to safest tile
+    if (remainingWallTiles <= 8) {
+      const { tile: safestTile, dangerScores } = this.chooseSafestDiscard(
+        candidateList,
+        opponents,
+        allKnownVisibleTiles
+      );
+      if ((dangerScores.get(evalRes.bestDiscard.id) ?? 0) >= 55) {
+        return safestTile;
+      }
     }
 
     return evalRes.bestDiscard;
@@ -824,7 +840,7 @@ export class MahjongAI {
     hand: Tile[],
     opponents: PlayerProfile[],
     allKnownVisibleTiles: Tile[]
-  ): Tile {
+  ): { tile: Tile; dangerScores: Map<string, number> } {
     const validHand = hand.filter((t) => !t.isFlower);
     const candidateList = validHand.length > 0 ? validHand : hand;
 
@@ -880,6 +896,7 @@ export class MahjongAI {
 
     let safestTile = candidateList[0];
     let lowestDangerScore = 9999;
+    const dangerScores = new Map<string, number>();
 
     for (const tile of candidateList) {
       const code = tile.shortCode;
@@ -1015,13 +1032,15 @@ export class MahjongAI {
         dangerScore = dBase * (0.25 + 0.25 * remaining);
       }
 
+      dangerScores.set(tile.id, dangerScore);
+
       if (dangerScore < lowestDangerScore) {
         lowestDangerScore = dangerScore;
         safestTile = tile;
       }
     }
 
-    return safestTile;
+    return { tile: safestTile, dangerScores };
   }
 
   /**
